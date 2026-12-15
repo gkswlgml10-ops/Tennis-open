@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>테니스 오픈 · 코치 일정표</title>
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<link href="https://fonts.googleapis.com/css2?family=Jua&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#4A2F22;--sub:#7A6A4A;--line:#E8DDB8;--green:#167A3C;--blue:#2F6FD6;--beige:#F3ECD4;--red:#C62828;--amber:#9A5B00}
+*{box-sizing:border-box}
+body{margin:0;background:#FFFBEF;color:var(--ink);font-family:"Jua",sans-serif;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}
+main{max-width:480px;margin:0 auto;padding:20px}
+button{font-family:inherit}
+h1{font-size:22px;margin:6px 0 12px;font-weight:400}
+h2{font-size:18px;margin:16px 0 8px;font-weight:400}
+.top{display:flex;justify-content:space-between;align-items:center}
+.days{display:flex;gap:8px;overflow-x:auto;padding:8px 0 6px}
+.day{position:relative;flex:none;width:50px;height:64px;border:2px solid var(--line);background:#fff;color:var(--ink);border-radius:16px;font-size:19px;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer}
+.day small{font-size:12px;color:var(--sub)}
+.day.on{background:var(--blue);border-color:var(--blue);color:#fff}
+.day.on small{color:#fff}
+.day.off{opacity:.6}
+.day .rest{font-size:11px;color:var(--amber)}
+.day.on .rest{color:#fff}
+.badge{position:absolute;top:-6px;right:-6px;background:var(--red);color:#fff;border-radius:10px;min-width:20px;padding:1px 5px;font-size:12px}
+.item{display:flex;align-items:center;gap:10px;background:#fff;border:2px solid var(--line);border-radius:14px;padding:10px 12px;margin-bottom:8px;min-height:56px}
+.item.empty{opacity:.65;border-style:dashed}
+.item.fixed{background:var(--beige);border-color:var(--beige)}
+.item.blocked{border-color:var(--amber)}
+.t{width:52px;flex:none;font-size:18px}
+.who{flex:1;min-width:0;font-size:16px}
+.who a{color:var(--green);font-size:15px}
+.tag{color:var(--amber)}
+.fixed .tag{color:var(--sub)}
+.btn{border:0;border-radius:12px;padding:10px 16px;font-size:16px;background:var(--green);color:#fff;cursor:pointer}
+.btn.sm{background:var(--beige);color:var(--ink);padding:8px 12px;font-size:14px}
+.btn.arm{background:var(--red);color:#fff}
+.btn.rest{background:var(--amber);color:#fff;width:100%;margin-bottom:10px}
+.center{text-align:center;margin-top:60px}
+.msg{color:var(--sub);font-size:15px}
+</style>
+</head>
+<body>
+<main>
+  <div id="login" class="center" hidden>
+    <h1>코치 일정표</h1>
+    <p class="msg">코치 계정으로 로그인해 주세요.</p>
+    <button class="btn" id="signin">구글로 로그인</button>
+    <p class="msg" id="lmsg"></p>
+  </div>
+  <div id="app" hidden>
+    <div class="top"><h1>코치 일정표</h1><button class="btn sm" id="signout">로그아웃</button></div>
+    <p class="msg" id="amsg"></p>
+    <div class="days" id="days"></div>
+    <h2 id="title"></h2>
+    <button class="btn rest" id="dayBtn"></button>
+    <div id="list"></div>
+  </div>
+</main>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+const FIREBASE_CONFIG={
+  apiKey:"AIzaSyAzkCw9gmumFdYzgHgBlec7366tnw4RUho",
+  authDomain:"tennis-open-8c2bf.firebaseapp.com",
+  projectId:"tennis-open-8c2bf",
+  appId:"1:434921858180:web:dfea38ef92650537f18ed1"
+};
+const MW=["09:00","09:30","10:30","11:00","15:00","15:30","17:00","17:30","18:00","18:30","19:00","19:30","20:00","20:30","21:00","21:30"];
+const TT=["08:30","09:00","09:30","10:00","10:30","15:00","16:00","16:30","17:00","17:30","18:00","18:30","19:00","19:30","20:00","20:30","21:00","21:30"];
+const FIXED={1:MW,3:MW,2:TT,4:TT};
+const WD=["일","월","화","수","목","금","토"];
+const p2=n=>String(n).padStart(2,"0");
+const dkey=d=>d.getFullYear()+"-"+p2(d.getMonth()+1)+"-"+p2(d.getDate());
+const TIMES=[];
+for(let m=8*60+30;m<22*60;m+=30){if(m>=12*60&&m<14*60)continue;TIMES.push(p2(Math.floor(m/60))+":"+p2(m%60));}
+const DAYS=[];
+{const d=new Date();d.setHours(0,0,0,0);while(DAYS.length<28){if(d.getDay()!==0)DAYS.push(new Date(d));d.setDate(d.getDate()+1);}}
+const $=id=>document.getElementById(id);
+let sel=dkey(DAYS[0]),data={},blocks={},unsubC=null,unsubB=null,armed=null,armTimer=null;
+
+firebase.initializeApp(FIREBASE_CONFIG);
+const auth=firebase.auth(),db=firebase.firestore();
+const ts=()=>firebase.firestore.FieldValue.serverTimestamp();
+
+$("signin").onclick=async()=>{
+  $("lmsg").textContent="";
+  try{await auth.signInWithPopup(new firebase.auth.GoogleAuthProvider());}
+  catch(e){$("lmsg").textContent="로그인에 실패했어요. 팝업 차단과 승인된 도메인 설정을 확인해 주세요.";}
+};
+$("signout").onclick=()=>auth.signOut();
+
+auth.onAuthStateChanged(u=>{
+  if(unsubC){unsubC();unsubC=null;}if(unsubB){unsubB();unsubB=null;}
+  data={};blocks={};
+  $("login").hidden=!!u;$("app").hidden=!u;
+  if(!u)return;
+  $("amsg").textContent="불러오는 중…";
+  renderDays();renderList();
+  unsubC=db.collection("contacts").onSnapshot(s=>{
+    data={};s.forEach(d=>data[d.id]=d.data());
+    $("amsg").textContent="";renderDays();renderList();
+  },()=>{$("amsg").textContent="이 계정은 볼 권한이 없어요. 코치 계정으로 로그인해 주세요.";});
+  unsubB=db.collection("blocks").onSnapshot(s=>{
+    blocks={};s.forEach(d=>blocks[d.id]=true);renderDays();renderList();
+  },()=>{});
+});
+
+function countFor(k){return Object.keys(data).filter(id=>id.startsWith(k+"_")).length;}
+function renderDays(){
+  const box=$("days");box.textContent="";
+  DAYS.forEach(d=>{
+    const k=dkey(d),b=document.createElement("button");
+    b.className="day"+(k===sel?" on":"")+(blocks[k]?" off":"");
+    const s=document.createElement("small");s.textContent=WD[d.getDay()];
+    b.append(s,document.createTextNode(String(d.getDate())));
+    if(blocks[k]){const r=document.createElement("span");r.className="rest";r.textContent="휴무";b.appendChild(r);}
+    const c=countFor(k);
+    if(c){const g=document.createElement("span");g.className="badge";g.textContent=c;b.appendChild(g);}
+    b.onclick=()=>{sel=k;armed=null;renderDays();renderList();};
+    box.appendChild(b);
+  });
+}
+async function setBlock(id,on){
+  $("amsg").textContent="";
+  try{
+    const ref=db.collection("blocks").doc(id);
+    if(on)await ref.set({at:ts()});else await ref.delete();
+  }catch(e){$("amsg").textContent="저장에 실패했어요. 규칙이 게시되었는지 확인해 주세요.";}
+}
+$("dayBtn").onclick=()=>setBlock(sel,!blocks[sel]);
+
+function renderList(){
+  const d=DAYS.find(x=>dkey(x)===sel),dayOff=!!blocks[sel],fx=FIXED[d.getDay()]||[];
+  $("title").textContent=(d.getMonth()+1)+"월 "+d.getDate()+"일 ("+WD[d.getDay()]+") · 신청 "+countFor(sel)+"건";
+  $("dayBtn").textContent=dayOff?"휴무 해제하기":"이 날 전체 휴무로 설정";
+  const box=$("list");box.textContent="";
+  TIMES.forEach(t=>{
+    const id=sel+"_"+t.replace(":",""),v=data[id],bl=blocks[id],isFx=fx.includes(t);
+    const row=document.createElement("div");
+    row.className="item"+(v?"":(isFx?" fixed":(bl?" blocked":" empty")));
+    const tt=document.createElement("div");tt.className="t";tt.textContent=t;
+    const who=document.createElement("div");who.className="who";
+    row.append(tt,who);
+    if(v){
+      const nm=document.createElement("div");nm.textContent=v.name;
+      const a=document.createElement("a");a.textContent=v.phone;
+      a.href="tel:"+String(v.phone).replace(/[^0-9]/g,"");
+      who.append(nm,a);
+      const x=document.createElement("button");x.className="btn sm"+(armed===id?" arm":"");
+      x.textContent=armed===id?"정말 삭제?":"삭제";
+      x.onclick=async()=>{
+        if(armed!==id){armed=id;clearTimeout(armTimer);armTimer=setTimeout(()=>{armed=null;renderList();},3000);renderList();return;}
+        armed=null;
+        try{
+          const b=db.batch();
+          b.delete(db.collection("contacts").doc(id));
+          b.delete(db.collection("bookings").doc(id));
+          await b.commit();
+        }catch(e){$("amsg").textContent="삭제에 실패했어요.";}
+      };
+      row.appendChild(x);
+    }else if(isFx){
+      const g=document.createElement("span");g.className="tag";g.textContent="고정 레슨";who.appendChild(g);
+    }else if(bl){
+      const g=document.createElement("span");g.className="tag";g.textContent="마감됨";who.appendChild(g);
+      const x=document.createElement("button");x.className="btn sm";x.textContent="해제";
+      x.onclick=()=>setBlock(id,false);row.appendChild(x);
+    }else if(dayOff){
+      const g=document.createElement("span");g.className="tag";g.textContent="휴무";who.appendChild(g);
+    }else{
+      who.textContent="비어 있음";
+      const x=document.createElement("button");x.className="btn sm";x.textContent="마감";
+      x.onclick=()=>setBlock(id,true);row.appendChild(x);
+    }
+    box.appendChild(row);
+  });
+}
+</script>
+</body>
+</html>
