@@ -41,6 +41,7 @@ h2{font-size:18px;margin:0;font-weight:400}
 .c.cx{border:2px dashed var(--amber)}
 .c.cx .n{text-decoration:line-through;color:var(--sub)}
 .c.cx .a em{color:var(--amber)}
+.rd{color:var(--red)}
 .lunch{text-align:center;font-size:14px;color:#7A5A12;background:#FFF1C7;border-radius:10px;padding:6px}
 .legend{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:12px;color:var(--sub);justify-content:center;margin:12px 0}
 .legend i{display:inline-block;width:12px;height:12px;border-radius:4px;margin-right:4px;vertical-align:-1px;border:2px solid var(--line);background:#fff}
@@ -63,6 +64,15 @@ textarea{height:200px;font-size:13px}
 .panel p{margin:4px 0;font-size:16px}
 .panel a{color:var(--green)}
 label{display:block;font-size:13px;color:var(--sub);margin:6px 0 3px}
+.cr{display:flex;align-items:center;gap:8px;background:#fff;border:2px solid var(--line);border-radius:12px;padding:8px 10px;margin-bottom:6px}
+.ci{flex:1;min-width:0;cursor:pointer}
+.ci b{display:block;font-weight:400;font-size:16px}
+.ci small{color:var(--sub);font-size:12px}
+.cn{min-width:34px;text-align:center;font-size:20px}
+.cn.low{color:var(--red)}
+.q{width:36px;height:36px;border-radius:10px;border:0;background:var(--beige);font-size:20px;color:var(--ink);cursor:pointer}
+.hist{font-size:13px;color:var(--sub);line-height:1.7}
+.hd{font-size:15px;margin:14px 0 4px}
 </style>
 </head>
 <body>
@@ -74,7 +84,7 @@ label{display:block;font-size:13px;color:var(--sub);margin:6px 0 3px}
     <p class="msg" id="lmsg"></p>
   </div>
   <div id="app" hidden>
-    <div class="top"><h1>코치 일정표</h1><button class="btn sm" id="signout">로그아웃</button></div>
+    <div class="top"><h1>코치 일정표</h1><div style="display:flex;gap:6px"><button class="btn sm" id="cpBtn">쿠폰</button><button class="btn sm" id="signout">로그아웃</button></div></div>
     <p class="msg" id="amsg"></p>
     <div class="days" id="days"></div>
     <div class="top"><h2 id="title"></h2><button class="btn sm" id="dayBtn"></button></div>
@@ -92,6 +102,13 @@ label{display:block;font-size:13px;color:var(--sub);margin:6px 0 3px}
       <textarea id="impText" placeholder="mw|09:00|이름|010-0000-0000"></textarea>
       <button class="btn" id="impBtn">등록하기</button>
       <p class="msg" id="impMsg"></p>
+    </details>
+    <details>
+      <summary>쿠폰 명단 일괄 등록</summary>
+      <p class="msg">한 줄에 한 명, 이런 모양으로 붙여넣어요.<br>이름|010-0000-0000|남은횟수<br>같은 연락처가 이미 있으면 횟수를 덮어써요. 한 번에 200줄까지 돼요.</p>
+      <textarea id="cpText" placeholder="홍길동|010-1234-5678|10"></textarea>
+      <button class="btn" id="cpImp">등록하기</button>
+      <p class="msg" id="cpMsg"></p>
     </details>
   </div>
 </main>
@@ -116,16 +133,18 @@ const p2=n=>String(n).padStart(2,"0");
 const dkey=d=>d.getFullYear()+"-"+p2(d.getMonth()+1)+"-"+p2(d.getDate());
 const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const digits=s=>String(s||"").replace(/[^0-9]/g,"");
+const fmtPhone=d=>d.length===11?d.slice(0,3)+"-"+d.slice(3,7)+"-"+d.slice(7):d;
 const grpOf=d=>{const w=d.getDay();return (w===1||w===3)?"mw":(w===2||w===4)?"tt":null;};
 const DAYS=[];
 {const d=new Date();d.setHours(0,0,0,0);while(DAYS.length<28){if(d.getDay()!==0)DAYS.push(new Date(d));d.setDate(d.getDate()+1);}}
 const dateOf=k=>DAYS.find(x=>dkey(x)===k);
 const $=id=>document.getElementById(id);
-let sel=dkey(DAYS[0]),data={},blocks={},cancels={},fixed={},unsubs=[],cur=null,armed=null,armTimer=null;
+let sel=dkey(DAYS[0]),data={},blocks={},cancels={},fixed={},coupons={},unsubs=[],armed=null,armTimer=null,view=null,cpQ="";
 
 firebase.initializeApp(FIREBASE_CONFIG);
 const auth=firebase.auth(),db=firebase.firestore();
-const ts=()=>firebase.firestore.FieldValue.serverTimestamp();
+const FV=firebase.firestore.FieldValue;
+const ts=()=>FV.serverTimestamp();
 
 $("signin").onclick=async()=>{
   $("lmsg").textContent="";
@@ -137,20 +156,20 @@ $("signout").onclick=()=>auth.signOut();
 function sub(name,set){
   return db.collection(name).onSnapshot(s=>{
     const o={};s.forEach(d=>o[d.id]=d.data());set(o);$("amsg").textContent="";renderAll();
-  },()=>{if(name==="contacts"||name==="fixed")$("amsg").textContent="이 계정은 볼 권한이 없어요. 코치 계정으로 로그인해 주세요.";});
+  },()=>{if(["contacts","fixed","coupons"].includes(name))$("amsg").textContent="이 계정은 볼 권한이 없어요. 코치 계정으로 로그인해 주세요.";});
 }
 auth.onAuthStateChanged(u=>{
   unsubs.forEach(f=>f());unsubs=[];
-  data={};blocks={};cancels={};fixed={};
+  data={};blocks={};cancels={};fixed={};coupons={};
   $("login").hidden=!!u;$("app").hidden=!u;
   if(!u)return;
   $("amsg").textContent="불러오는 중…";
   renderAll();
-  unsubs=[sub("contacts",o=>data=o),sub("blocks",o=>blocks=o),sub("cancels",o=>cancels=o),sub("fixed",o=>fixed=o)];
+  unsubs=[sub("contacts",o=>data=o),sub("blocks",o=>blocks=o),sub("cancels",o=>cancels=o),sub("fixed",o=>fixed=o),sub("coupons",o=>coupons=o)];
 });
 
 function countFor(k){return Object.keys(data).filter(id=>id.startsWith(k+"_")).length;}
-function renderAll(){renderDays();renderGrid();}
+function renderAll(){renderDays();renderGrid();if(view==="cp")renderCpList();}
 function renderDays(){
   const box=$("days");box.textContent="";
   DAYS.forEach(d=>{
@@ -183,13 +202,17 @@ function nameOf(v){
 }
 function cellHtml(t){
   const o=info(t);
-  const tag={bk:"신청",fx:"고정",cx:"취소됨",bl:"마감",free:""}[o.st];
+  let tag={bk:"신청",fx:"고정",cx:"취소됨",bl:"마감",free:""}[o.st];
   let n="",p="";
-  if(o.st==="bk"){n=o.v.name;p=o.v.phone;}
-  else if(o.st==="fx"||o.st==="cx"){n=nameOf(o.v);p=o.v?o.v.phone:"";}
+  if(o.st==="bk"){
+    n=o.v.name;p=esc(o.v.phone);
+    if(o.v.used===true)tag="신청·쿠폰";
+    else if(o.v.used===false)p+=' <span class="rd">쿠폰 없음</span>';
+  }
+  else if(o.st==="fx"||o.st==="cx"){n=nameOf(o.v);p=esc(o.v?o.v.phone:"");}
   else if(o.st==="bl")n="신청 막아 둠";
   else n="비어 있음";
-  return '<button class="c '+o.st+'" data-t="'+t+'"><span class="a"><span>'+t+'</span><em>'+tag+'</em></span><span class="n">'+esc(n)+'</span><span class="p">'+esc(p)+'</span></button>';
+  return '<button class="c '+o.st+'" data-t="'+t+'"><span class="a"><span>'+t+'</span><em>'+tag+'</em></span><span class="n">'+esc(n)+'</span><span class="p">'+p+'</span></button>';
 }
 function renderGrid(){
   const d=dateOf(sel);
@@ -208,18 +231,59 @@ $("dayBtn").onclick=()=>run(async()=>{
 
 async function run(fn,quiet){
   try{await fn();return true;}
-  catch(e){const m="저장에 실패했어요. 규칙이 게시되었는지 확인해 주세요.";if(quiet)$("amsg").textContent=m;else $("smsg").textContent=m;return false;}
+  catch(e){
+    const m=(e&&e.msg)||"저장에 실패했어요. 규칙이 게시되었는지 확인해 주세요.";
+    if(quiet)$("amsg").textContent=m;else if($("smsg"))$("smsg").textContent=m;
+    return false;
+  }
 }
-function closeSheet(){$("sheet").classList.remove("show");cur=null;armed=null;}
+function closeSheet(){$("sheet").classList.remove("show");armed=null;view=null;}
 $("sheet").onclick=e=>{if(e.target.id==="sheet")closeSheet();};
 
+// 확인 한 번 더 누르는 방식의 버튼들 (취소·삭제처럼 위험한 동작)
+function bindActs(acts,done){
+  done=done||closeSheet;
+  $("panel").querySelectorAll("button[data-i]").forEach(b=>{
+    b.onclick=async()=>{
+      const i=+b.dataset.i,a=acts[i];
+      if(a[1]&&armed!==i){
+        armed=i;clearTimeout(armTimer);
+        $("panel").querySelectorAll("button[data-i]").forEach(x=>{if(+x.dataset.i!==i&&acts[+x.dataset.i][1]){x.className="btn warn";x.textContent=acts[+x.dataset.i][0];}});
+        b.className="btn arm";b.textContent="한 번 더 누르면 실행돼요";
+        armTimer=setTimeout(()=>{if(armed===i){armed=null;b.className="btn warn";b.textContent=a[0];}},3000);
+        return;
+      }
+      if(await run(a[2]))done();
+    };
+  });
+}
+function actBtns(acts){
+  return acts.map((a,i)=>'<button class="btn'+(a[1]?' warn':'')+'" data-i="'+i+'">'+esc(a[0])+'</button>').join("");
+}
+
 function openSlot(t){
-  const o=info(t);cur=o;armed=null;
+  const o=info(t);armed=null;view="slot";
   const d=dateOf(sel),acts=[];
   let h='<h3>'+(d.getMonth()+1)+'월 '+d.getDate()+'일 ('+WD[d.getDay()]+') '+t+'</h3>';
   if(o.st==="bk"){
-    h+='<p>신청자: '+esc(o.v.name)+'</p><p><a href="tel:'+esc(digits(o.v.phone))+'">'+esc(o.v.phone)+'</a></p>';
-    acts.push(["신청 삭제",true,async()=>{const b=db.batch();b.delete(db.collection("contacts").doc(o.id));b.delete(db.collection("bookings").doc(o.id));await b.commit();}]);
+    const v=o.v,cp=v.pd?coupons[v.pd]:null;
+    h+='<p>신청자: '+esc(v.name)+'</p><p><a href="tel:'+esc(digits(v.phone))+'">'+esc(v.phone)+'</a></p>';
+    if(v.used===true)h+='<p>쿠폰 1회 사용'+(cp?' · 지금 남은 쿠폰 '+cp.count+'회':'')+'</p>';
+    else if(v.used===false)h+='<p class="rd">쿠폰 없이 신청했어요</p>';
+    const del=async refund=>{
+      const b=db.batch();
+      b.delete(db.collection("contacts").doc(o.id));
+      b.delete(db.collection("bookings").doc(o.id));
+      if(refund&&v.pd&&coupons[v.pd]){
+        b.update(db.collection("coupons").doc(v.pd),{count:FV.increment(1),at:ts()});
+        b.set(db.collection("couponLog").doc(),{pd:v.pd,name:v.name,delta:1,reason:"취소 환불",slot:o.id,at:ts()});
+      }
+      await b.commit();
+    };
+    if(v.used===true&&cp){
+      acts.push(["신청 삭제 + 쿠폰 1회 돌려주기",true,()=>del(true)]);
+      acts.push(["신청 삭제 (쿠폰은 그대로 차감)",true,()=>del(false)]);
+    }else acts.push(["신청 삭제",true,()=>del(false)]);
   }else if(o.st==="fx"){
     const v=o.v||{};
     h+='<p>고정 레슨'+(v.phone?' · <a href="tel:'+esc(digits(v.phone))+'">전화 걸기</a>':'')+'</p>'
@@ -241,27 +305,86 @@ function openSlot(t){
     h+='<p>비어 있는 시간이에요.</p>';
     acts.push(["이 시간 마감하기",false,()=>db.collection("blocks").doc(o.id).set({at:ts()})]);
   }
-  h+='<p class="msg" id="smsg"></p>';
-  acts.forEach((a,i)=>{h+='<button class="btn'+(a[1]?' warn':'')+'" data-i="'+i+'">'+esc(a[0])+'</button>';});
-  h+='<button class="btn ghost" id="sClose">닫기</button>';
+  h+='<p class="msg" id="smsg"></p>'+actBtns(acts)+'<button class="btn ghost" id="sClose">닫기</button>';
   $("panel").innerHTML=h;
   $("sClose").onclick=closeSheet;
-  $("panel").querySelectorAll("button[data-i]").forEach(b=>{
-    b.onclick=async()=>{
-      const i=+b.dataset.i,a=acts[i];
-      if(a[1]&&armed!==i){
-        armed=i;clearTimeout(armTimer);
-        $("panel").querySelectorAll("button[data-i]").forEach(x=>{if(+x.dataset.i!==i&&acts[+x.dataset.i][1]){x.className="btn warn";x.textContent=acts[+x.dataset.i][0];}});
-        b.className="btn arm";b.textContent="한 번 더 누르면 실행돼요";
-        armTimer=setTimeout(()=>{if(armed===i){armed=null;b.className="btn warn";b.textContent=a[0];}},3000);
-        return;
-      }
-      if(await run(a[2]))closeSheet();
-    };
-  });
+  bindActs(acts);
   $("sheet").classList.add("show");
 }
 
+/* ---------- 쿠폰 관리 ---------- */
+$("cpBtn").onclick=()=>openCoupons();
+$("panel").addEventListener("click",e=>{
+  const q=e.target.closest("button.q");
+  if(q){adjust(q.dataset.id,+q.dataset.d);return;}
+  const ci=e.target.closest(".ci");
+  if(ci&&view==="cp")openCpEdit(ci.dataset.id);
+});
+function openCoupons(){
+  view="cp";armed=null;
+  $("panel").innerHTML='<h3>쿠폰 관리</h3><input id="cpQ" placeholder="이름 또는 연락처 검색" value="'+esc(cpQ)+'"><div id="cpList"></div><p class="msg" id="smsg"></p><button class="btn" id="cpNew">새 쿠폰 등록</button><button class="btn ghost" id="sClose">닫기</button>';
+  $("cpQ").oninput=e=>{cpQ=e.target.value.trim();renderCpList();};
+  $("cpNew").onclick=()=>openCpEdit(null);
+  $("sClose").onclick=closeSheet;
+  renderCpList();
+  $("sheet").classList.add("show");
+}
+function renderCpList(){
+  const box=$("cpList");if(!box)return;
+  const q=cpQ,qd=digits(q);
+  const arr=Object.entries(coupons)
+    .filter(([id,v])=>!q||(v.name||"").includes(q)||(qd&&id.includes(qd)))
+    .sort((a,b)=>(a[1].name||"").localeCompare(b[1].name||"","ko"));
+  box.innerHTML=arr.length?arr.map(([id,v])=>
+    '<div class="cr"><div class="ci" data-id="'+id+'"><b>'+esc(v.name)+'</b><small>'+esc(fmtPhone(id))+'</small></div>'
+    +'<button class="q" data-id="'+id+'" data-d="-1">−</button><span class="cn'+(v.count<=2?' low':'')+'">'+v.count+'</span><button class="q" data-id="'+id+'" data-d="1">＋</button></div>'
+  ).join(""):'<p class="msg">등록된 쿠폰이 없어요.</p>';
+}
+async function adjust(id,d){
+  const v=coupons[id];if(!v)return;
+  if(d<0&&v.count<=0)return;
+  try{
+    const b=db.batch();
+    b.update(db.collection("coupons").doc(id),{count:FV.increment(d),at:ts()});
+    b.set(db.collection("couponLog").doc(),{pd:id,name:v.name,delta:d,reason:"코치 수정",at:ts()});
+    await b.commit();
+  }catch(e){if($("smsg"))$("smsg").textContent="저장에 실패했어요. 규칙이 게시되었는지 확인해 주세요.";}
+}
+function openCpEdit(id){
+  view="cpe";armed=null;
+  const v=id?coupons[id]:null,acts=[];
+  let h='<h3>'+(id?'쿠폰 수정':'새 쿠폰 등록')+'</h3>'
+    +'<label>이름</label><input id="eName" value="'+esc(v?v.name:"")+'">'
+    +'<label>연락처</label><input id="ePhone" inputmode="tel" value="'+esc(id?fmtPhone(id):"")+'"'+(id?' readonly':'')+'>'
+    +'<label>남은 횟수</label><input id="eCount" type="number" inputmode="numeric" min="0" value="'+(v?v.count:0)+'">'
+    +'<label>메모 (예: 10회권 구매)</label><input id="eMemo">'
+    +'<p class="msg" id="smsg"></p>';
+  acts.push(["저장",false,async()=>{
+    const name=$("eName").value.trim(),cnt=parseInt($("eCount").value,10),memo=$("eMemo").value.trim();
+    const pd=id||digits($("ePhone").value);
+    if(!name)throw{msg:"이름을 입력해 주세요."};
+    if(pd.length<10)throw{msg:"연락처를 확인해 주세요."};
+    if(!(cnt>=0))throw{msg:"횟수를 확인해 주세요."};
+    const old=coupons[pd]?coupons[pd].count:0,delta=cnt-old;
+    const b=db.batch();
+    b.set(db.collection("coupons").doc(pd),{name,count:cnt,at:ts()},{merge:true});
+    if(delta)b.set(db.collection("couponLog").doc(),{pd,name,delta,reason:memo||(coupons[pd]?"코치 수정":"신규 등록"),at:ts()});
+    await b.commit();
+  }]);
+  if(id)acts.push(["쿠폰 삭제",true,()=>db.collection("coupons").doc(id).delete()]);
+  h+=actBtns(acts)+'<button class="btn ghost" id="sBack">목록으로</button>';
+  if(id)h+='<div class="hd">변경 기록</div><div class="hist" id="hist">불러오는 중…</div>';
+  $("panel").innerHTML=h;
+  $("sBack").onclick=openCoupons;
+  bindActs(acts,openCoupons);
+  if(id)db.collection("couponLog").where("pd","==",id).get().then(s=>{
+    const a=s.docs.map(d=>d.data()).sort((x,y)=>(y.at?y.at.seconds:9e9)-(x.at?x.at.seconds:9e9)).slice(0,15);
+    const el=$("hist");if(!el||view!=="cpe")return;
+    el.innerHTML=a.length?a.map(x=>{const t=x.at?x.at.toDate():null;return esc((t?(t.getMonth()+1)+"/"+t.getDate()+" ":"")+(x.delta>0?"+":"")+x.delta+" · "+(x.reason||""));}).join("<br>"):"기록이 없어요.";
+  }).catch(()=>{});
+}
+
+/* ---------- 일괄 등록 ---------- */
 $("impBtn").onclick=async()=>{
   const lines=$("impText").value.split("\n").map(s=>s.trim()).filter(Boolean);
   const b=db.batch(),bad=[];let n=0;
@@ -274,6 +397,23 @@ $("impBtn").onclick=async()=>{
   if(bad.length){$("impMsg").textContent=bad.join(", ")+"번째 줄의 모양을 확인해 주세요.";return;}
   try{await b.commit();$("impMsg").textContent=n+"건 등록했어요.";$("impText").value="";}
   catch(e){$("impMsg").textContent="등록에 실패했어요. 규칙이 게시되었는지 확인해 주세요.";}
+};
+$("cpImp").onclick=async()=>{
+  const lines=$("cpText").value.split("\n").map(s=>s.trim()).filter(Boolean);
+  if(!lines.length){$("cpMsg").textContent="붙여넣은 내용이 없어요.";return;}
+  if(lines.length>200){$("cpMsg").textContent="한 번에 200줄까지만 돼요. 나눠서 등록해 주세요.";return;}
+  const b=db.batch(),bad=[];let n=0;
+  lines.forEach((ln,i)=>{
+    const p=ln.split("|").map(s=>s.trim()),name=p[0],pd=digits(p[1]),cnt=parseInt(p[2],10);
+    if(!name||pd.length<10||!(cnt>=0)){bad.push(i+1);return;}
+    const old=coupons[pd]?coupons[pd].count:0;
+    b.set(db.collection("coupons").doc(pd),{name,count:cnt,at:ts()},{merge:true});
+    if(cnt-old)b.set(db.collection("couponLog").doc(),{pd,name,delta:cnt-old,reason:"일괄 등록",at:ts()});
+    n++;
+  });
+  if(bad.length){$("cpMsg").textContent=bad.join(", ")+"번째 줄의 모양을 확인해 주세요.";return;}
+  try{await b.commit();$("cpMsg").textContent=n+"건 등록했어요.";$("cpText").value="";}
+  catch(e){$("cpMsg").textContent="등록에 실패했어요. 규칙이 게시되었는지 확인해 주세요.";}
 };
 </script>
 </body>
