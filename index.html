@@ -54,6 +54,8 @@ h1{margin:0;font-size:22px;font-weight:400}
 .panel h3{margin:0 0 4px;font-size:24px;font-weight:400}
 .panel p{margin:0 0 12px;color:var(--sub);font-size:15px}
 input{width:100%;height:50px;margin-bottom:8px;border:2px solid var(--line);border-radius:14px;padding:0 14px;background:#fff;color:var(--ink);font-size:17px}
+.cpn{min-height:22px;font-size:15px;color:var(--green);margin:0 0 4px}
+.cpn.warn{color:#C62828}
 .row{display:flex;gap:8px;margin-top:6px}
 .btn{height:52px;border-radius:14px;border:2px solid var(--brown);box-shadow:0 3px 0 var(--brown);font-size:18px;cursor:pointer;background:var(--green);color:#fff;flex:2}
 .btn:active:not(:disabled){transform:translateY(3px);box-shadow:0 0 0 var(--brown)}
@@ -109,6 +111,7 @@ input{width:100%;height:50px;margin-bottom:8px;border:2px solid var(--line);bord
     <p id="sSub"></p>
     <input id="name" placeholder="이름" autocomplete="name" maxlength="20">
     <input id="phone" placeholder="연락처 (010-0000-0000)" inputmode="tel" autocomplete="tel" maxlength="13">
+    <div class="cpn" id="cpn"></div>
     <div class="msg" id="msg"></div>
     <div class="row">
       <button class="btn ghost" id="cancel">닫기</button>
@@ -127,6 +130,7 @@ input{width:100%;height:50px;margin-bottom:8px;border:2px solid var(--line);bord
     <svg width="300" height="22" viewBox="0 0 300 22" aria-hidden="true" style="margin-top:-6px"><path d="M6 16q5-12 10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0t10 0" fill="none" stroke="#8CC63F" stroke-width="5" stroke-linecap="round"/></svg>
     <h2>신청 완료!</h2>
     <p id="dSub"></p>
+    <p class="sm" id="dCpn"></p>
     <p class="sm">그날 코트에서 만나요.</p>
     <button class="btn" id="dOk">확인</button>
   </div>
@@ -159,6 +163,7 @@ const p2=n=>String(n).padStart(2,"0");
 const dkey=d=>d.getFullYear()+"-"+p2(d.getMonth()+1)+"-"+p2(d.getDate());
 const startOf=(d,t)=>{const hm=t.split(":").map(Number);const s=new Date(d);s.setHours(hm[0],hm[1],0,0);return s;};
 const tooLate=(d,t)=>startOf(d,t)-new Date()<LEAD;
+const digits=s=>String(s||"").replace(/\D/g,"");
 
 const DAYS=[];
 {
@@ -171,7 +176,7 @@ const DAYS=[];
 }
 
 let sel=dkey(DAYS[0]);
-let booked={},blocks={},cancels={},db=null,pick=null;
+let booked={},blocks={},cancels={},db=null,pick=null,cpnTimer=null;
 const $=id=>document.getElementById(id);
 
 $("char").src=CHAR;
@@ -235,6 +240,7 @@ function openSheet(id,t){
   $("ok").disabled=false;
   $("sheet").classList.add("show");
   $("name").focus();
+  lookup();
 }
 function closeSheet(){
   $("sheet").classList.remove("show");
@@ -249,16 +255,38 @@ function say(t,ok){
   $("msg").className="msg"+(ok?" ok":"");
 }
 
+// 이름과 연락처를 입력하면 남은 쿠폰을 보여줘요 (둘 다 등록된 것과 같을 때만)
+function lookup(){
+  clearTimeout(cpnTimer);
+  $("cpn").textContent="";
+  $("cpn").className="cpn";
+  const name=$("name").value.trim(),pd=digits($("phone").value);
+  if(!db||!name||pd.length<10)return;
+  cpnTimer=setTimeout(async()=>{
+    try{
+      const s=await db.collection("coupons").doc(pd).get();
+      if(name!==$("name").value.trim()||pd!==digits($("phone").value))return;
+      if(s.exists&&s.data().name===name){
+        const n=s.data().count;
+        if(n>=1){$("cpn").textContent="남은 쿠폰 "+n+"회 · 신청하면 1회 차감돼요";$("cpn").className="cpn";}
+        else{$("cpn").textContent="남은 쿠폰이 없어요. 코치에게 문의해 주세요.";$("cpn").className="cpn warn";}
+      }
+    }catch(e){}
+  },400);
+}
+$("name").oninput=lookup;
 $("phone").oninput=e=>{
-  let v=e.target.value.replace(/\D/g,"").slice(0,11);
+  let v=digits(e.target.value).slice(0,11);
   e.target.value=v.length>7?v.slice(0,3)+"-"+v.slice(3,7)+"-"+v.slice(7):v.length>3?v.slice(0,3)+"-"+v.slice(3):v;
+  lookup();
 };
 
 $("ok").onclick=async()=>{
   const name=$("name").value.trim();
   const phone=$("phone").value.trim();
+  const pd=digits(phone);
   if(!name)return say("이름을 입력해 주세요.");
-  if(phone.replace(/\D/g,"").length<10)return say("연락처를 확인해 주세요.");
+  if(pd.length<10)return say("연락처를 확인해 주세요.");
   if(!db||!pick)return;
   const d=DAYS.find(x=>dkey(x)===sel);
   if(tooLate(d,pick.t)){
@@ -268,19 +296,32 @@ $("ok").onclick=async()=>{
   $("ok").disabled=true;
   say("신청 중…",true);
   try{
-    const ts=firebase.firestore.FieldValue.serverTimestamp();
+    // 쿠폰이 있으면 자동으로 1회 차감해요
+    let use=false,left=0;
+    try{
+      const cs=await db.collection("coupons").doc(pd).get();
+      if(cs.exists&&cs.data().name===name&&cs.data().count>=1){use=true;left=cs.data().count-1;}
+    }catch(e){}
+    const FV=firebase.firestore.FieldValue;
+    const ts=FV.serverTimestamp();
     const masked=name.length>1?name[0]+"*".repeat(name.length-1):name;
     const b=db.batch();
     b.set(db.collection("bookings").doc(pick.id),{who:masked,at:ts});
-    b.set(db.collection("contacts").doc(pick.id),{name,phone,at:ts});
+    b.set(db.collection("contacts").doc(pick.id),{name,phone,pd,used:use,at:ts});
+    if(use){
+      b.update(db.collection("coupons").doc(pd),{count:FV.increment(-1),lastSlot:pick.id});
+      b.set(db.collection("couponLog").doc(),{pd,name,delta:-1,reason:"신청",slot:pick.id,at:ts});
+    }
     await b.commit();
     $("dSub").textContent=$("sSub").textContent;
+    $("dCpn").textContent=use?"쿠폰 1회 사용 · 남은 쿠폰 "+left+"회":"";
     closeSheet();
     $("name").value="";
     $("phone").value="";
+    $("cpn").textContent="";
     $("done").classList.add("show");
   }catch(e){
-    say(e.code==="permission-denied"?"방금 다른 분이 신청했거나 마감된 시간이에요. 다른 시간을 골라 주세요.":"신청에 실패했어요. 잠시 후 다시 시도해 주세요.");
+    say("신청이 안 됐어요. 이미 마감된 시간이거나 잠시 문제가 있어요. 화면을 새로 고치고 다시 시도해 주세요.");
     $("ok").disabled=false;
   }
 };
